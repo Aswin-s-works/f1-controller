@@ -39,31 +39,55 @@ jobs:
           python tests/test_protocol.py 2>&1 | tee exe.txt
           pyinstaller --onefile --noconsole --name F1Receiver --distpath dist --add-data "receiver/vigem;vigem" receiver/f1_receiver.py
           pyinstaller --onefile --console --name F1ReceiverTest --distpath dist --add-data "receiver/vigem;vigem" receiver/f1_receiver.py
-      - name: Test with the real driver
-        timeout-minutes: 6
+      - name: Window check
+        timeout-minutes: 3
         shell: pwsh
         run: |
-          # Trust the driver's publisher on this throwaway test machine, so Windows does not wait for a click
-          $msi = "$pwd\receiver\vigem\ViGEmBusSetup_x64.msi"
-          $sig = Get-AuthenticodeSignature $msi
-          "driver signature: $($sig.Status) $($sig.SignerCertificate.Subject)" | Set-Content e2e.txt
-          $st = New-Object Security.Cryptography.X509Certificates.X509Store 'TrustedPublisher','LocalMachine'
-          $st.Open('ReadWrite'); $st.Add($sig.SignerCertificate); $st.Close()
-          $m = Start-Process msiexec -ArgumentList '/i',"`"$msi`"",'/qn','/norestart' -PassThru
-          if (-not $m.WaitForExit(120000)) { "driver install timed out" | Add-Content e2e.txt; $m.Kill() } else { "driver install exit $($m.ExitCode)" | Add-Content e2e.txt }
-          Start-Sleep 5
-          cmd /c "python -u tests/e2e_windows.py dist/F1ReceiverTest.exe >> e2e.txt 2>&1"
-          $code = $LASTEXITCODE
           $p = Start-Process dist/F1Receiver.exe -PassThru; Start-Sleep 12
           Add-Type -AssemblyName System.Windows.Forms,System.Drawing
           $b = New-Object Drawing.Bitmap 1024,768; [Drawing.Graphics]::FromImage($b).CopyFromScreen(0,0,0,0,$b.Size); $b.Save("$pwd\window.png")
-          "window alive: $(-not $p.HasExited)" | Add-Content e2e.txt
+          "window alive: $(-not $p.HasExited)" | Set-Content window.txt
           taskkill /F /T /IM F1Receiver.exe
-          Get-Content e2e.txt
-          exit $code
+          exit 0
       - uses: actions/upload-artifact@v4
         if: always()
-        with: { name: exe, path: "dist/F1Receiver.exe\nexe.txt\ne2e.txt\nwindow.png" }
+        with: { name: exe, path: "dist/F1Receiver.exe\ndist/F1ReceiverTest.exe\nexe.txt\nwindow.txt\nwindow.png" }
+  driver:
+    needs: exe
+    runs-on: windows-latest
+    timeout-minutes: 12
+    env: { GH_TOKEN: "${{ github.token }}" }
+    defaults: { run: { shell: pwsh } }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: exe, path: got }
+      - name: Report start
+        run: |
+          gh release delete driver-report --cleanup-tag -y 2>$null
+          $sig = Get-AuthenticodeSignature "$pwd\receiver\vigem\ViGEmBusSetup_x64.msi"
+          "$((Get-CimInstance Win32_OperatingSystem).Caption) $([Environment]::OSVersion.Version)" | Set-Content 1_start.txt
+          "signature: $($sig.Status) $($sig.SignerCertificate.Subject)" | Add-Content 1_start.txt
+          gh release create driver-report 1_start.txt --prerelease --target $env:GITHUB_SHA -t "Driver test" -n "Automated test output"
+      - name: Install driver
+        timeout-minutes: 4
+        run: |
+          # Trust the publisher on this throwaway test machine, so Windows does not wait for a click
+          $msi = "$pwd\receiver\vigem\ViGEmBusSetup_x64.msi"
+          $st = New-Object Security.Cryptography.X509Certificates.X509Store 'TrustedPublisher','LocalMachine'
+          $st.Open('ReadWrite'); $st.Add((Get-AuthenticodeSignature $msi).SignerCertificate); $st.Close()
+          $m = Start-Process msiexec -ArgumentList '/i',"`"$msi`"",'/qn','/norestart','/l*v','msi.log' -PassThru
+          if ($m.WaitForExit(120000)) { "exit $($m.ExitCode)" | Set-Content 2_install.txt } else { "timed out" | Set-Content 2_install.txt }
+          Get-PnpDevice -FriendlyName '*Virtual Gamepad*' -ErrorAction SilentlyContinue | Out-String | Add-Content 2_install.txt
+          Copy-Item msi.log msi_copy.log
+          gh release upload driver-report 2_install.txt msi_copy.log
+      - name: Gamepad test
+        timeout-minutes: 3
+        run: |
+          cmd /c "python -u tests/e2e_windows.py got/dist/F1ReceiverTest.exe > 3_gamepad.txt 2>&1"
+          $code = $LASTEXITCODE
+          gh release upload driver-report 3_gamepad.txt
+          exit $code
   emulator:
     needs: apk
     runs-on: ubuntu-latest
@@ -95,7 +119,7 @@ jobs:
         env: { GH_TOKEN: "${{ github.token }}" }
         run: |
           gh release delete test-report --cleanup-tag -y || true
-          find got -type f | xargs gh release create test-report --prerelease --target "$GITHUB_SHA" -t "Test report" -n "apk=${{ needs.apk.result }} exe=${{ needs.exe.result }} emulator=${{ needs.emulator.result }}"
+          find got -type f ! -name F1ReceiverTest.exe | xargs gh release create test-report --prerelease --target "$GITHUB_SHA" -t "Test report" -n "apk=${{ needs.apk.result }} exe=${{ needs.exe.result }} emulator=${{ needs.emulator.result }}"
           if [ "${{ needs.apk.result }}" = success ] && [ "${{ needs.exe.result }}" = success ]; then
             gh release delete latest --cleanup-tag -y || true
             gh release create latest got/apk/F1Controller.apk got/exe/F1Receiver.exe --target "$GITHUB_SHA" -t "F1 Phone Controller" -n "Install F1Controller.apk on the phone and run F1Receiver.exe on the laptop."
