@@ -136,5 +136,5 @@ jobs:
           find got -type f -size +0 ! -name F1ReceiverTest.exe ! -name 'ViGEmBus*' | xargs gh release create test-report --prerelease --target "$GITHUB_SHA" -t "Test report" -n "apk=${{ needs.apk.result }} exe=${{ needs.exe.result }} emulator=${{ needs.emulator.result }}"
           if [ "${{ needs.apk.result }}" = success ] && [ "${{ needs.exe.result }}" = success ]; then
             gh release delete latest --cleanup-tag -y || true
-            gh release create latest got/apk/F1Controller.apk got/exe/F1Receiver.exe --target "$GITHUB_SHA" -t "F1 Phone Controller" -n "Install F1Controller.apk on the phone and run F1Receiver.exe on the laptop."
+            gh release create latest got/apk/F1Controller.apk got/exe/dist/F1Receiver.exe --target "$GITHUB_SHA" -t "F1 Phone Controller" -n "Install F1Controller.apk on the phone and run F1Receiver.exe on the laptop."
           fi
