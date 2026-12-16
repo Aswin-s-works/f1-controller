@@ -13,6 +13,8 @@ xi = ctypes.WinDLL("xinput1_4")
 ip = next(iter(r.local_ips()))
 phone = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
 phone.bind((ip, r.PHONE_PORT)); phone.settimeout(0.02)
+print("phone on", ip, flush=True)
+time.sleep(4)
 proc = subprocess.Popen([sys.argv[1], "--headless", "--phone", ip])
 fails = []
 
@@ -47,6 +49,7 @@ try:
         return next((i for i in range(4) if xi.XInputGetState(i, ctypes.byref(p)) == 0), None)
     gs = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
 
+    print("sending controls", flush=True)
     v = (0x1000 | 0x8000, 40, 200, -12345, 111, -222, 333)
     slot = run(v, 6)
     check("Windows sees an Xbox controller", slot is not None)

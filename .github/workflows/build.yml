@@ -84,10 +84,14 @@ jobs:
       - name: Gamepad test
         timeout-minutes: 3
         run: |
-          cmd /c "python -u tests/e2e_windows.py got/dist/F1ReceiverTest.exe > 3_gamepad.txt 2>&1"
-          $code = $LASTEXITCODE
+          # Upload progress all the time: if the machine freezes, the last lines still show where
+          $p = Start-Process python -ArgumentList '-u','tests/e2e_windows.py','got/dist/F1ReceiverTest.exe' -RedirectStandardOutput 3_gamepad.txt -RedirectStandardError 3_errors.txt -PassThru -NoNewWindow
+          $null = $p.Handle
+          for ($i = 0; $i -lt 40 -and -not $p.HasExited; $i++) { Start-Sleep 2; Copy-Item 3_gamepad.txt 4_live.txt; gh release upload driver-report 4_live.txt --clobber 2>$null }
+          if (-not $p.HasExited) { taskkill /F /T /PID $p.Id; "FAIL timed out" | Add-Content 3_gamepad.txt }
+          Get-Content 3_errors.txt | Add-Content 3_gamepad.txt
           gh release upload driver-report 3_gamepad.txt
-          exit $code
+          exit $p.ExitCode
   emulator:
     needs: apk
     runs-on: ubuntu-latest
@@ -119,7 +123,7 @@ jobs:
         env: { GH_TOKEN: "${{ github.token }}" }
         run: |
           gh release delete test-report --cleanup-tag -y || true
-          find got -type f ! -name F1ReceiverTest.exe | xargs gh release create test-report --prerelease --target "$GITHUB_SHA" -t "Test report" -n "apk=${{ needs.apk.result }} exe=${{ needs.exe.result }} emulator=${{ needs.emulator.result }}"
+          find got -type f -size +0 ! -name F1ReceiverTest.exe | xargs gh release create test-report --prerelease --target "$GITHUB_SHA" -t "Test report" -n "apk=${{ needs.apk.result }} exe=${{ needs.exe.result }} emulator=${{ needs.emulator.result }}"
           if [ "${{ needs.apk.result }}" = success ] && [ "${{ needs.exe.result }}" = success ]; then
             gh release delete latest --cleanup-tag -y || true
             gh release create latest got/apk/F1Controller.apk got/exe/F1Receiver.exe --target "$GITHUB_SHA" -t "F1 Phone Controller" -n "Install F1Controller.apk on the phone and run F1Receiver.exe on the laptop."
