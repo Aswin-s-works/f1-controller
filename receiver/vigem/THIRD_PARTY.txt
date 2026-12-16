@@ -1,0 +1,4 @@
+ViGEmClient.dll (MIT) and ViGEmBusSetup_x64.msi (BSD-3-Clause)
+Copyright (c) Nefarius Software Solutions e.U. / Benjamin Hoeglinger-Stelzer
+https://github.com/nefarius/ViGEmClient   https://github.com/nefarius/ViGEmBus
+Copied unchanged from the vgamepad 0.2.0 package on PyPI.
