@@ -11,6 +11,7 @@ Python 3.8+, standard library only. Works fully offline.
 """
 import argparse
 import ctypes
+import glob
 import os
 import queue
 import select
@@ -82,7 +83,7 @@ class VigemPad:
     BUS_NOT_FOUND = 0xE0000001
 
     def __init__(self, on_rumble):
-        self.ready = False
+        self.ready = self.missing = False
         self.error = ""
         self._lock = threading.Lock()
         self._client = self._target = None
@@ -114,16 +115,18 @@ class VigemPad:
             err = self._dll.vigem_connect(client)
             if err != self.OK:
                 self._dll.vigem_free(client)
-                self.error = ("driver not installed" if err == self.BUS_NOT_FOUND
+                self.missing = err == self.BUS_NOT_FOUND
+                self.error = ("driver not installed" if self.missing
                               else "driver error 0x%08X" % err)
                 return False
+            self.missing = False
             target = self._dll.vigem_target_x360_alloc()
             err = self._dll.vigem_target_add(client, target)
             if err != self.OK:
                 self._dll.vigem_target_free(target)
                 self._dll.vigem_disconnect(client)
                 self._dll.vigem_free(client)
-                self.error = "could not add gamepad 0x%08X" % err
+                self.error = "Windows could not add the gamepad (0x%08X). Restart the laptop." % err
                 return False
             self._dll.vigem_target_x360_register_notification(client, target, self._cb, None)
             self._client, self._target = client, target
@@ -304,15 +307,17 @@ class Hub:
                 self.pad.update(NEUTRAL)
 
     def pad_opener(self):
-        told = False
+        told, wait = "", 1.5
         while self.running:
             if not self.pad.ready:
                 if self.pad.open():
                     self.log("Virtual Xbox 360 controller is ready")
-                elif not told:
-                    told = True
-                    self.log("Virtual gamepad: " + self.pad.error)
-            time.sleep(1.5)
+                elif self.pad.error != told:
+                    told = self.pad.error
+                    self.log("Virtual gamepad: " + told)
+                # Asking again and again for a pad that Windows cannot set up would clog its device list
+                wait = 1.5 if self.pad.missing else min(60, wait * 4)
+            time.sleep(wait)
 
 
 class FeedbackClock:
@@ -405,8 +410,12 @@ def udp_link(hub):
 
 
 # ----------------------------------------------------- framed streams (USB/BT)
-def run_stream(hub, key, recv, send):
-    """Frames are one length byte + packet. recv returns None on timeout, b'' at the end."""
+def run_stream(hub, key, recv, send, answer_all=False):
+    """Frames are one length byte + packet. recv returns None on timeout, b'' at the end.
+
+    answer_all replies to every read. Over adb's TCP relay this carries the acknowledgement
+    at once; waiting for it would hold new data back to about 30 updates a second.
+    """
     buf = b""
     clock = FeedbackClock(hub)
     started = last = time.monotonic()
@@ -428,7 +437,7 @@ def run_stream(hub, key, recv, send):
                     got = True
         if now - last > LINK_TIMEOUT or (got and hub.key != key) or (not got and now - started > 2):
             return got
-        if got and clock.due():
+        if got and (clock.due() or (answer_all and chunk)):
             m = hub.feedback()
             send(bytes([len(m)]) + m)
     return got
@@ -474,7 +483,7 @@ def adb_link(hub):
                 except socket.timeout:
                     return None
 
-            run_stream(hub, ("adb",), recv, s.sendall)
+            run_stream(hub, ("adb",), recv, s.sendall, answer_all=True)
         except (OSError, subprocess.SubprocessError):
             pass
         finally:
@@ -657,7 +666,8 @@ def window(hub):
     tk.Entry(row, textvariable=ip, width=16, bg=CARD, fg=FG, insertbackground=FG, relief="flat", font=font(10)).pack(side="right")
 
     def install():
-        os.startfile(resource("vigem", "ViGEmBusSetup_x64.msi"))
+        files = glob.glob(resource("vigem", "ViGEmBus_*.exe")) or [resource("vigem", "ViGEmBusSetup_x64.msi")]
+        os.startfile(files[0])
     drv = tk.Button(root, text="Install gamepad driver (needed once)", command=install, bg=RED, fg="white",
                     relief="flat", font=font(11, "bold"), pady=6)
 

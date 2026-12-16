@@ -32,6 +32,15 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with: { python-version: "3.12" }
+      - name: Get the official driver
+        shell: pwsh
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          gh release download v1.22.0 -R nefarius/ViGEmBus -p "ViGEmBus_1.22.0_x64_x86_arm64.exe" -D receiver/vigem
+          $sig = Get-AuthenticodeSignature (Get-Item receiver/vigem/ViGEmBus_*.exe)
+          $sig | Format-List Status,SignerCertificate
+          if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Subject -notmatch 'Nefarius Software Solutions') { throw "driver signature check failed" }
+          Remove-Item receiver/vigem/ViGEmBusSetup_x64.msi
       - name: Build
         shell: bash
         run: |
@@ -51,21 +60,23 @@ jobs:
           exit 0
       - uses: actions/upload-artifact@v4
         if: always()
-        with: { name: exe, path: "dist/F1Receiver.exe\ndist/F1ReceiverTest.exe\nexe.txt\nwindow.txt\nwindow.png" }
+        with: { name: exe, path: "dist/F1Receiver.exe\ndist/F1ReceiverTest.exe\nreceiver/vigem/ViGEmBus_1.22.0_x64_x86_arm64.exe\nexe.txt\nwindow.txt\nwindow.png" }
   driver:
     needs: exe
-    runs-on: windows-latest
+    runs-on: windows-11-arm      # a real Windows 11; the server images lack the Xbox pad driver
     timeout-minutes: 12
     env: { GH_TOKEN: "${{ github.token }}" }
     defaults: { run: { shell: pwsh } }
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
       - uses: actions/download-artifact@v4
         with: { name: exe, path: got }
       - name: Report start
         run: |
           gh release delete driver-report --cleanup-tag -y 2>$null
-          $sig = Get-AuthenticodeSignature "$pwd\receiver\vigem\ViGEmBusSetup_x64.msi"
+          $sig = Get-AuthenticodeSignature (Get-ChildItem got -Recurse -Filter ViGEmBus_*.exe).FullName
           "$((Get-CimInstance Win32_OperatingSystem).Caption) $([Environment]::OSVersion.Version)" | Set-Content 1_start.txt
           "signature: $($sig.Status) $($sig.SignerCertificate.Subject)" | Add-Content 1_start.txt
           gh release create driver-report 1_start.txt --prerelease --target $env:GITHUB_SHA -t "Driver test" -n "Automated test output"
@@ -73,14 +84,13 @@ jobs:
         timeout-minutes: 4
         run: |
           # Trust the publisher on this throwaway test machine, so Windows does not wait for a click
-          $msi = "$pwd\receiver\vigem\ViGEmBusSetup_x64.msi"
+          $msi = (Get-ChildItem got -Recurse -Filter ViGEmBus_*.exe).FullName
           $st = New-Object Security.Cryptography.X509Certificates.X509Store 'TrustedPublisher','LocalMachine'
           $st.Open('ReadWrite'); $st.Add((Get-AuthenticodeSignature $msi).SignerCertificate); $st.Close()
-          $m = Start-Process msiexec -ArgumentList '/i',"`"$msi`"",'/qn','/norestart','/l*v','msi.log' -PassThru
+          $m = Start-Process $msi -ArgumentList '/exenoui','/qn','/norestart' -PassThru; $null = $m.Handle
           if ($m.WaitForExit(120000)) { "exit $($m.ExitCode)" | Set-Content 2_install.txt } else { "timed out" | Set-Content 2_install.txt }
           Get-PnpDevice -FriendlyName '*Virtual Gamepad*' -ErrorAction SilentlyContinue | Out-String | Add-Content 2_install.txt
-          Copy-Item msi.log msi_copy.log
-          gh release upload driver-report 2_install.txt msi_copy.log
+          gh release upload driver-report 2_install.txt
       - name: Gamepad test
         timeout-minutes: 3
         run: |
@@ -123,7 +133,7 @@ jobs:
         env: { GH_TOKEN: "${{ github.token }}" }
         run: |
           gh release delete test-report --cleanup-tag -y || true
-          find got -type f -size +0 ! -name F1ReceiverTest.exe | xargs gh release create test-report --prerelease --target "$GITHUB_SHA" -t "Test report" -n "apk=${{ needs.apk.result }} exe=${{ needs.exe.result }} emulator=${{ needs.emulator.result }}"
+          find got -type f -size +0 ! -name F1ReceiverTest.exe ! -name 'ViGEmBus*' | xargs gh release create test-report --prerelease --target "$GITHUB_SHA" -t "Test report" -n "apk=${{ needs.apk.result }} exe=${{ needs.exe.result }} emulator=${{ needs.emulator.result }}"
           if [ "${{ needs.apk.result }}" = success ] && [ "${{ needs.exe.result }}" = success ]; then
             gh release delete latest --cleanup-tag -y || true
             gh release create latest got/apk/F1Controller.apk got/exe/F1Receiver.exe --target "$GITHUB_SHA" -t "F1 Phone Controller" -n "Install F1Controller.apk on the phone and run F1Receiver.exe on the laptop."

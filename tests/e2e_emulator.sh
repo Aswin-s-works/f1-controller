@@ -4,6 +4,7 @@ set -x
 mkdir -p out
 adb install -r -g F1Controller.apk
 adb logcat -c
+adb shell settings put secure immersive_mode_confirmations confirmed
 adb shell settings put system accelerometer_rotation 0
 adb shell am start -W -n com.aswin.f1controller/.MainActivity
 sleep 6
