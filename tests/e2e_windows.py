@@ -68,5 +68,5 @@ try:
 except Exception as e:
     check("no crash", False, repr(e))
 finally:
-    proc.kill()
+    subprocess.run(["taskkill", "/F", "/T", "/PID", str(proc.pid)], capture_output=True)
 sys.exit(1 if fails else 0)

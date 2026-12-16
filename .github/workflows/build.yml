@@ -3,6 +3,7 @@ on:
   push: { branches: [main] }
   workflow_dispatch:
 permissions: { contents: write }
+concurrency: { group: build, cancel-in-progress: true }
 jobs:
   apk:
     runs-on: ubuntu-latest
@@ -39,16 +40,26 @@ jobs:
           pyinstaller --onefile --noconsole --name F1Receiver --distpath dist --add-data "receiver/vigem;vigem" receiver/f1_receiver.py
           pyinstaller --onefile --console --name F1ReceiverTest --distpath dist --add-data "receiver/vigem;vigem" receiver/f1_receiver.py
       - name: Test with the real driver
+        timeout-minutes: 6
         shell: pwsh
         run: |
-          Start-Process msiexec -ArgumentList '/i','receiver\vigem\ViGEmBusSetup_x64.msi','/qn','/norestart' -Wait
+          # Trust the driver's publisher on this throwaway test machine, so Windows does not wait for a click
+          $msi = "$pwd\receiver\vigem\ViGEmBusSetup_x64.msi"
+          $sig = Get-AuthenticodeSignature $msi
+          "driver signature: $($sig.Status) $($sig.SignerCertificate.Subject)" | Set-Content e2e.txt
+          $st = New-Object Security.Cryptography.X509Certificates.X509Store 'TrustedPublisher','LocalMachine'
+          $st.Open('ReadWrite'); $st.Add($sig.SignerCertificate); $st.Close()
+          $m = Start-Process msiexec -ArgumentList '/i',"`"$msi`"",'/qn','/norestart' -PassThru
+          if (-not $m.WaitForExit(120000)) { "driver install timed out" | Add-Content e2e.txt; $m.Kill() } else { "driver install exit $($m.ExitCode)" | Add-Content e2e.txt }
           Start-Sleep 5
-          python -u tests/e2e_windows.py dist/F1ReceiverTest.exe 2>&1 | Tee-Object -FilePath e2e.txt
+          cmd /c "python -u tests/e2e_windows.py dist/F1ReceiverTest.exe >> e2e.txt 2>&1"
           $code = $LASTEXITCODE
           $p = Start-Process dist/F1Receiver.exe -PassThru; Start-Sleep 12
           Add-Type -AssemblyName System.Windows.Forms,System.Drawing
           $b = New-Object Drawing.Bitmap 1024,768; [Drawing.Graphics]::FromImage($b).CopyFromScreen(0,0,0,0,$b.Size); $b.Save("$pwd\window.png")
           "window alive: $(-not $p.HasExited)" | Add-Content e2e.txt
+          taskkill /F /T /IM F1Receiver.exe
+          Get-Content e2e.txt
           exit $code
       - uses: actions/upload-artifact@v4
         if: always()
